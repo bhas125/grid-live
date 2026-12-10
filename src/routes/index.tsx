@@ -1,10 +1,11 @@
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
 import { GridApp } from "@/components/grid-app";
-import { RacePage } from "@/components/race-app";
 import { releaseStaleWorker } from "@/lib/crime-snap";
 import { isRaceHost } from "@/lib/race-host";
+
+const RacePage = lazy(() => import("@/components/race-app").then((mod) => ({ default: mod.RacePage })));
 
 const readForwardedHost = createServerFn({ method: "GET" }).handler(async () => {
   const { getRequestHeader, getRequestHost } = await import("@tanstack/react-start/server");
@@ -37,7 +38,13 @@ export const Route = createFileRoute("/")({
 
 function Home() {
   const { race } = Route.useLoaderData();
-  if (race) return <RacePage />;
+  if (race) {
+    return (
+      <Suspense fallback={<div className="fixed inset-0 bg-bg" />}>
+        <RacePage />
+      </Suspense>
+    );
+  }
   return <GridHome />;
 }
 

@@ -1,7 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CrimeIncident, GeoFeature, ZipRace } from "@/data/types";
-import { FULL_VIEW, MAP_H, MAP_W, makeProject, makeUnproject, pathFromGeom, type ViewBox } from "@/lib/geo";
-import { inferGeo, isHomicide, isImprecise } from "@/lib/crime-window";
+import {
+  FULL_VIEW,
+  geomLonLatBBox,
+  MAP_H,
+  MAP_W,
+  makeProject,
+  makeUnproject,
+  pathFromGeom,
+  type ViewBox,
+} from "@/lib/geo";
+import { isHomicide } from "@/lib/crime-window";
 import { zipTone } from "@/lib/race-tone";
 import { BUCKET_LABEL, groupShares, type ZipHit, type ZipIndex } from "@/lib/zip-majority";
 import { fmtNum } from "@/lib/utils";
@@ -13,8 +22,15 @@ type Dot = {
   x: number;
   y: number;
   hom: boolean;
-  fuzzy: boolean;
   incident: CrimeIncident;
+};
+
+type ZipPath = {
+  key: string;
+  d: string;
+  fill: string;
+  opacity: number;
+  stroke: string;
 };
 
 type Pick =
@@ -77,10 +93,10 @@ export function RaceMap({
 }) {
   const root = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
+  const shadeRef = useRef<SVGGElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewRef = useRef<ViewBox>({ ...FULL_VIEW });
   const dotsRef = useRef<Dot[]>([]);
-  const hitsRef = useRef<{ x: number; y: number; r: number; dot: Dot }[]>([]);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const pan = useRef<{ x: number; y: number; vx: number; vy: number; s: number; moved: boolean } | null>(null);
   const pinch = useRef<{ dist: number; view: ViewBox; mx: number; my: number } | null>(null);
@@ -98,37 +114,34 @@ export function RaceMap({
     }));
   }, [geo, project]);
 
-  const zipPaths = useMemo(() => {
-    if (!project || !zips) return [];
-    const drawn = zips.map((zip, i) => {
-      const tone = zipTone(zip, ALL_RACE);
-      const box = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
-      const walk = (coords: unknown) => {
-        if (!Array.isArray(coords)) return;
-        if (typeof coords[0] === "number") {
-          const point = project(coords[0] as number, coords[1] as number);
-          if (point.x < box.minX) box.minX = point.x;
-          if (point.y < box.minY) box.minY = point.y;
-          if (point.x > box.maxX) box.maxX = point.x;
-          if (point.y > box.maxY) box.maxY = point.y;
-          return;
-        }
-        for (const child of coords) walk(child);
-      };
-      walk(zip.g.coordinates);
-      const area =
-        Number.isFinite(box.minX) ? Math.max(0, box.maxX - box.minX) * Math.max(0, box.maxY - box.minY) : 0;
-      return {
-        key: `${zip.z}-${i}`,
-        d: pathFromGeom(zip.g, project),
-        fill: tone.fill,
-        opacity: tone.opacity,
-        stroke: strokeFor(tone.tone),
-        area,
-      };
-    });
-    drawn.sort((a, b) => b.area - a.area);
-    return drawn;
+  const [zipPaths, setZipPaths] = useState<ZipPath[]>([]);
+  useEffect(() => {
+    if (!project || !zips?.length) {
+      setZipPaths([]);
+      return;
+    }
+    let cancel = false;
+    const id = window.setTimeout(() => {
+      if (cancel) return;
+      const drawn = zips.map((zip, i) => {
+        const tone = zipTone(zip, ALL_RACE);
+        const box = geomLonLatBBox(zip.g);
+        return {
+          key: `${zip.z}-${i}`,
+          d: pathFromGeom(zip.g, project),
+          fill: tone.fill,
+          opacity: tone.opacity,
+          stroke: strokeFor(tone.tone),
+          area: box ? Math.max(0, box.maxX - box.minX) * Math.max(0, box.maxY - box.minY) : 0,
+        };
+      });
+      drawn.sort((a, b) => b.area - a.area);
+      setZipPaths(drawn.map(({ area: _area, ...path }) => path));
+    }, 0);
+    return () => {
+      cancel = true;
+      window.clearTimeout(id);
+    };
   }, [project, zips]);
 
   const dots = useMemo(() => {
@@ -142,11 +155,9 @@ export function RaceMap({
         x: point.x,
         y: point.y,
         hom: isHomicide(incident.type),
-        fuzzy: isImprecise(inferGeo(incident)),
         incident,
       });
     }
-    out.sort((a, b) => Number(a.hom) - Number(b.hom));
     return out;
   }, [incidents, project]);
 
@@ -177,31 +188,45 @@ export function RaceMap({
     const view = viewRef.current;
     const { s, ox, oy } = fitRect(width, height, view);
     const zoom = FULL_VIEW.w / view.w;
-    const hits: { x: number; y: number; r: number; dot: Dot }[] = [];
-    for (const dot of dotsRef.current) {
-      const sx = ox + (dot.x - view.x) * s;
-      const sy = oy + (dot.y - view.y) * s;
-      if (sx < -12 || sy < -12 || sx > width + 12 || sy > height + 12) continue;
-      const radius = (dot.hom ? 3.1 : 2.25) * Math.min(2.4, Math.max(1, zoom * 0.2)) * (dot.fuzzy ? 1.15 : 1);
-      ctx.beginPath();
-      ctx.arc(sx, sy, radius, 0, Math.PI * 2);
-      ctx.fillStyle = dot.hom ? "#ff4d4d" : "#ffb347";
-      ctx.globalAlpha = dot.fuzzy ? 0.78 : 0.95;
-      ctx.fill();
-      ctx.strokeStyle = "#e8f6ff";
-      ctx.lineWidth = 0.9;
-      ctx.globalAlpha = 0.9;
-      ctx.stroke();
-      hits.push({ x: sx, y: sy, r: Math.max(14, radius + 10), dot });
-    }
-    ctx.globalAlpha = 1;
-    hitsRef.current = hits;
+    const radius = Math.min(2.1, 1.05 * Math.max(1, Math.sqrt(zoom) * 0.45));
+    // Each incident is its own mark. Nothing is merged into a cluster.
+    paintDots(ctx, dotsRef.current, false, radius, "#ffb347", view, s, ox, oy, width, height);
+    paintDots(ctx, dotsRef.current, true, radius + 0.35, "#ff4d4d", view, s, ox, oy, width, height);
   }
 
   useEffect(() => {
     dotsRef.current = dots;
+    const view = viewRef.current;
+    svgRef.current?.setAttribute("viewBox", `${view.x} ${view.y} ${view.w} ${view.h}`);
     draw();
   }, [dots]);
+
+  useEffect(() => {
+    const host = shadeRef.current;
+    if (!host) return;
+    const frag = document.createDocumentFragment();
+    for (const county of countyPaths) {
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", county.d);
+      path.setAttribute("fill", "#05070e");
+      path.setAttribute("stroke", "rgba(61,224,255,0.22)");
+      path.setAttribute("stroke-width", "1");
+      path.setAttribute("vector-effect", "non-scaling-stroke");
+      frag.appendChild(path);
+    }
+    for (const zip of zipPaths) {
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", zip.d);
+      path.setAttribute("fill", zip.fill);
+      path.setAttribute("fill-opacity", String(zip.opacity));
+      path.setAttribute("fill-rule", "evenodd");
+      path.setAttribute("stroke", zip.stroke);
+      path.setAttribute("stroke-width", "1");
+      path.setAttribute("vector-effect", "non-scaling-stroke");
+      frag.appendChild(path);
+    }
+    host.replaceChildren(frag);
+  }, [countyPaths, zipPaths]);
 
   useEffect(() => {
     const host = root.current;
@@ -245,13 +270,17 @@ export function RaceMap({
     const box = host.getBoundingClientRect();
     const px = clientX - box.left;
     const py = clientY - box.top;
+    const view = viewRef.current;
+    const { s, ox, oy } = fitRect(box.width, box.height, view);
     let best: { dist: number; dot: Dot } | null = null;
-    for (const hit of hitsRef.current) {
-      const dx = px - hit.x;
-      const dy = py - hit.y;
+    for (const dot of dotsRef.current) {
+      const sx = ox + (dot.x - view.x) * s;
+      const sy = oy + (dot.y - view.y) * s;
+      const dx = px - sx;
+      const dy = py - sy;
       const dist = dx * dx + dy * dy;
-      if (dist > hit.r * hit.r) continue;
-      if (!best || dist < best.dist) best = { dist, dot: hit.dot };
+      if (dist > 16 * 16) continue;
+      if (!best || dist < best.dist) best = { dist, dot };
     }
     if (best) {
       setPick({
@@ -365,28 +394,7 @@ export function RaceMap({
           aria-label="Tennessee ZIP race map"
         >
           <rect x="0" y="0" width={MAP_W} height={MAP_H} fill="#020308" />
-          {countyPaths.map((county) => (
-            <path
-              key={county.fips}
-              d={county.d}
-              fill="#05070e"
-              stroke="rgba(61,224,255,0.22)"
-              strokeWidth="1"
-              vectorEffect="non-scaling-stroke"
-            />
-          ))}
-          {zipPaths.map((zip) => (
-            <path
-              key={zip.key}
-              d={zip.d}
-              fill={zip.fill}
-              fillOpacity={zip.opacity}
-              fillRule="evenodd"
-              stroke={zip.stroke}
-              strokeWidth="1"
-              vectorEffect="non-scaling-stroke"
-            />
-          ))}
+          <g ref={shadeRef} />
         </svg>
       ) : (
         <div className="absolute inset-0 grid place-items-center font-mono text-xs tracking-widest text-faint uppercase">
@@ -425,6 +433,32 @@ export function RaceMap({
       ) : null}
     </div>
   );
+}
+
+function paintDots(
+  ctx: CanvasRenderingContext2D,
+  dots: Dot[],
+  hom: boolean,
+  radius: number,
+  color: string,
+  view: ViewBox,
+  s: number,
+  ox: number,
+  oy: number,
+  width: number,
+  height: number,
+) {
+  ctx.fillStyle = color;
+  ctx.globalAlpha = 0.95;
+  const size = Math.max(1.25, radius);
+  for (const dot of dots) {
+    if (dot.hom !== hom) continue;
+    const sx = ox + (dot.x - view.x) * s;
+    const sy = oy + (dot.y - view.y) * s;
+    if (sx < -4 || sy < -4 || sx > width + 4 || sy > height + 4) continue;
+    ctx.fillRect(sx - size / 2, sy - size / 2, size, size);
+  }
+  ctx.globalAlpha = 1;
 }
 
 function MapButton({
@@ -469,7 +503,10 @@ function ZipChip({ hit }: { hit: ZipHit }) {
   return (
     <>
       <p className="font-mono text-[11px] tracking-widest text-faint uppercase">
-        ZIP {hit.code} · {fmtNum(hit.t)} people · {BUCKET_LABEL[hit.majority]}
+        ZIP {hit.code} · {fmtNum(hit.t)} people
+        {hit.races.length
+          ? ` · over 13% ${hit.races.map((id) => BUCKET_LABEL[id]).join(", ")}`
+          : " · no race over 13%"}
       </p>
       <p className="font-mono text-xs text-fg">
         {hit.t

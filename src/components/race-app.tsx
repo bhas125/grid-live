@@ -1,22 +1,23 @@
 import { useEffect, useMemo, useState } from "react";
-import countiesJson from "@/data/counties.json";
-import type { County, CrimeWindow, GeoFeature, ZipRace } from "@/data/types";
+import type { CrimeWindow, GeoFeature, ZipRace } from "@/data/types";
 import { WINDOW_META } from "@/data/types";
 import { RaceMap } from "@/components/race-map";
 import { raceIncidents, raceKindLabel } from "@/lib/race-crime";
 import { useCrimeFeed } from "@/lib/use-crime-feed";
 import {
-  BUCKET_LABEL,
   buildZipIndex,
-  placeIncident,
+  placeIncidents,
+  placementLabel,
   RACE_SOURCE,
   raceStats,
+  type Placement,
   type ZipIndex,
 } from "@/lib/zip-majority";
 import { cn, fmtNum } from "@/lib/utils";
 
-const COUNTIES = countiesJson as County[];
-const EXPECTED = COUNTIES.length;
+/** County FIPS for public/zips. 47001, 47003, … 47189 — the 95 files GRID already ships. */
+const ZIP_FIPS = Array.from({ length: 95 }, (_, i) => String(47001 + i * 2).padStart(5, "0"));
+const EXPECTED = ZIP_FIPS.length;
 
 export function RacePage() {
   const { crime, ready, failed } = useCrimeFeed();
@@ -40,8 +41,7 @@ export function RacePage() {
       .catch(() => {
         if (live) setGeo([]);
       });
-    const fips = COUNTIES.map((county) => county.fips);
-    void Promise.all(fips.map((code) => loadCountyZips(code, ac.signal))).then((parts) => {
+    void Promise.all(ZIP_FIPS.map((code) => loadCountyZips(code, ac.signal))).then((parts) => {
       if (!live) return;
       const rows: ZipRace[] = [];
       let loaded = 0;
@@ -60,12 +60,25 @@ export function RacePage() {
   }, []);
 
   const index = useMemo<ZipIndex | null>(() => (zips ? buildZipIndex(zips) : null), [zips]);
+  const placed = useMemo(() => (index ? placeIncidents(crime, index) : null), [crime, index]);
   const kinds = useMemo(() => ({ hom: killings, sht: shootings }), [killings, shootings]);
   const visible = useMemo(() => raceIncidents(crime, windowId, kinds), [crime, windowId, kinds]);
-  const stats = useMemo(() => (index ? raceStats(visible, index) : null), [index, visible]);
+  const visiblePlaced = useMemo(() => {
+    if (!placed) return null;
+    const rows: Placement[] = [];
+    for (const incident of visible) {
+      const hit = placed.get(incident.id);
+      if (hit) rows.push(hit);
+    }
+    return rows;
+  }, [placed, visible]);
+  const stats = useMemo(() => (visiblePlaced ? raceStats(visiblePlaced) : null), [visiblePlaced]);
   const kindLabel = raceKindLabel(kinds);
+  const topCount = stats?.rows.find((row) => row.label === stats.headlineLabel)?.count ?? 0;
   const headline =
-    stats && stats.total > 0 ? `${kindLabel} ${stats.headlinePct}% ${stats.headlineLabel}` : `${kindLabel} · 0`;
+    stats && stats.total > 0
+      ? `${kindLabel} ${fmtShare(topCount, stats.total)} ${stats.headlineLabel}`
+      : `${kindLabel} · 0`;
 
   return (
     <div className="fixed inset-0 flex flex-col bg-bg text-fg">
@@ -95,7 +108,7 @@ export function RacePage() {
         zips={zips}
         index={index}
         incidents={visible}
-        placeBucket={(incident) => (index ? BUCKET_LABEL[placeIncident(incident, index)] : "")}
+        placeBucket={(incident) => placementLabel(placed?.get(incident.id))}
       />
       <footer className="shrink-0 border-t border-line bg-surface/95 px-3 pt-2 pb-[max(0.6rem,env(safe-area-inset-bottom))]">
         <div aria-live="polite">
@@ -118,7 +131,7 @@ export function RacePage() {
                   <li key={row.id} className="flex items-baseline justify-between gap-3 font-mono text-[11px] uppercase">
                     <span className="text-muted">{row.label}</span>
                     <span className="shrink-0 text-fg tabular">
-                      {fmtNum(row.count)} · {row.pct}%
+                      {fmtNum(row.count)} · {stats ? fmtShare(row.count, stats.total) : "0%"}
                     </span>
                   </li>
                 ))}
@@ -133,7 +146,7 @@ export function RacePage() {
             aria-hidden="true"
           />
           <p className="min-w-0 flex-1 truncate font-mono text-[10px] tracking-wide text-faint uppercase">
-            {RACE_SOURCE}
+            {RACE_SOURCE} · over 13% · shares overlap
             {zipCounties && zipCounties < EXPECTED ? ` · ${zipCounties}/${EXPECTED} counties` : ""}
           </p>
           <button
@@ -148,16 +161,24 @@ export function RacePage() {
         </div>
         {sourceOpen ? (
           <p className="mt-1.5 text-xs leading-snug text-muted">
-            {RACE_SOURCE}, the same ZIP files GRID’s Race tab uses. A ZIP is Black, White, Hispanic, Asian, or Other
-            majority only when that group is over 50% of its population. No-majority ZIP means the incident is inside a
-            ZIP and no group is over 50%. Unassigned means it has no ZIP in those files and no precise point inside a
-            ZIP outline. Shading is GRID’s white to black race scale. Killings and shootings come from GRID’s live crime
-            file. County-centroid points are not treated as a ZIP unless the incident records one.
+            {RACE_SOURCE}, the same ZIP files GRID’s Race tab uses. A ZIP counts toward Black, White, Hispanic, Asian,
+            or Other when that race is over 13% of the ZIP population. One ZIP can count toward several races, so the
+            percentages overlap and do not add to 100. No race over 13% means the incident is inside a ZIP and every
+            group is 13% or less. Unassigned means it could not be placed in a ZIP. The map shading is unchanged:
+            GRID’s white to black race scale. Killings and shootings come from GRID’s live crime file.
           </p>
         ) : null}
       </footer>
     </div>
   );
+}
+
+function fmtShare(count: number, total: number) {
+  if (total <= 0 || count <= 0) return "0%";
+  const exact = (count / total) * 100;
+  if (exact < 0.1) return "<0.1%";
+  const tenth = Math.round(exact * 10) / 10;
+  return Number.isInteger(tenth) ? `${tenth}%` : `${tenth.toFixed(1)}%`;
 }
 
 function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; children: string }) {

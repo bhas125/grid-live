@@ -1,26 +1,34 @@
-import type { CrimeAgencies, CrimeIncident, CrimeWindow } from "@/data/types";
-import { filterCrime, isHomicide, isShooting } from "@/lib/crime-window";
-
-/** Same agency set GRID uses when every agency chip is on. */
-const ALL_AGENCIES: CrimeAgencies = { mem: true, nash: true, cha: true, rest: true };
+import type { CrimeIncident, CrimeWindow } from "@/data/types";
+import { isFresh48 } from "@/lib/crime-fresh";
+import { chicagoYmd, daysAgoYmd, isDispatch, isHomicide, isLead, isShooting } from "@/lib/crime-window";
 
 export type RaceKinds = { hom: boolean; sht: boolean };
 
 /**
  * Incidents the race map draws and counts.
- * Matches GRID: time window, all agencies, GVA only on YTD, no leads, no dispatch.
+ * Same rows as GRID with every agency on, GVA only for YTD, and no leads or dispatch.
+ * The Chicago date is computed once per filter. GRID's helper recomputes it per row.
  * Killings are Homicide. Shootings are shooting or aggravated, not robbery.
  */
 export function raceIncidents(rows: CrimeIncident[], window: CrimeWindow, kinds: RaceKinds) {
   if (!kinds.hom && !kinds.sht) return [];
-  const filtered = filterCrime(rows, {
-    window,
-    agency: ALL_AGENCIES,
-    includeGva: window === "ytd",
-    includeLeads: false,
-  });
+  const now = Date.now();
+  const today = chicagoYmd(now);
+  const year = today.slice(0, 4);
+  const start = window === "7d" ? daysAgoYmd(7, now) : window === "30d" ? daysAgoYmd(30, now) : "";
+  const gva = window === "ytd";
   const out: CrimeIncident[] = [];
-  for (const row of filtered) {
+  for (const row of rows) {
+    if (isDispatch(row) || isLead(row)) continue;
+    if (row.source === "GVA" && !gva) continue;
+    const date = row.date;
+    if (!date) continue;
+    let inWindow = false;
+    if (window === "48h") inWindow = isFresh48(date, now);
+    else if (window === "today") inWindow = date === today;
+    else if (window === "ytd") inWindow = date.startsWith(year);
+    else inWindow = date >= start && date <= today;
+    if (!inWindow) continue;
     if (kinds.hom && isHomicide(row.type)) out.push(row);
     else if (kinds.sht && isShooting(row.type)) out.push(row);
   }

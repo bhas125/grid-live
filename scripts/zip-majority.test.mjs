@@ -9,8 +9,11 @@ import {
   buildZipIndex,
   groupShares,
   placeIncident,
+  placeIncidents,
   RACE_SOURCE,
   raceStats,
+  racesOverCutoff,
+  sharePercent,
   sharePercents,
   zipMajority,
 } from "../src/lib/zip-majority.ts";
@@ -31,7 +34,15 @@ test("majority is over 50 percent, and a 50/50 ZIP is no-majority", () => {
   assert.equal(zipMajority({ t: 100, w: 60, b: 60, h: 0, a: 0, o: 0 }), "none");
 });
 
-test("displayed percents sum to 100 when any incidents are in view", () => {
+test("a race counts when it is over 13 percent, and a ZIP can count toward several", () => {
+  assert.deepEqual(racesOverCutoff({ t: 10000, w: 0, b: 1300, h: 0, a: 0, o: 8700 }), ["o"]);
+  assert.deepEqual(racesOverCutoff({ t: 10000, w: 0, b: 1301, h: 0, a: 0, o: 8699 }), ["b", "o"]);
+  assert.deepEqual(racesOverCutoff({ t: 100, w: 20, b: 14, h: 13, a: 10, o: 43 }), ["b", "w", "o"]);
+  assert.deepEqual(racesOverCutoff({ t: 100, w: 12, b: 12, h: 12, a: 12, o: 12 }), []);
+  assert.deepEqual(racesOverCutoff({ t: 0, w: 0, b: 0, h: 0, a: 0, o: 0 }), []);
+});
+
+test("census composition percents still sum to 100", () => {
   assert.deepEqual(sharePercents([0, 0, 0]), [0, 0, 0]);
   const parts = sharePercents([99, 1, 0, 0]);
   assert.equal(
@@ -78,9 +89,9 @@ test("a coordinate inside a ZIP uses that ZIP, a centroid without one stays unas
     killed: 1,
     injured: 0,
   };
-  assert.equal(placeIncident(inside, index), "b");
-  assert.equal(placeIncident({ ...inside, lat: 35.1, lon: -89.4, zip: "38106" }, index), "w");
-  assert.equal(placeIncident({ ...inside, lat: 40, lon: -90, zip: "38106" }, index), "b");
+  assert.deepEqual(placeIncident(inside, index).races, ["b"]);
+  assert.deepEqual(placeIncident({ ...inside, lat: 35.1, lon: -89.4, zip: "38106" }, index).races, ["w"]);
+  assert.deepEqual(placeIncident({ ...inside, lat: 40, lon: -90, zip: "38106" }, index).races, ["b"]);
   const centroid = {
     ...inside,
     id: "b",
@@ -90,18 +101,16 @@ test("a coordinate inside a ZIP uses that ZIP, a centroid without one stays unas
     lat: 36.097,
     lon: -84.212,
   };
-  assert.equal(placeIncident(centroid, index), "unassigned");
-  assert.equal(placeIncident({ ...centroid, zip: "38002" }, index), "w");
-  const stats = raceStats([inside, { ...inside, id: "c" }, centroid], index);
+  assert.equal(placeIncident(centroid, index).unassigned, true);
+  assert.deepEqual(placeIncident({ ...centroid, zip: "38002" }, index).races, ["w"]);
+  const stats = raceStats([
+    placeIncident(inside, index),
+    placeIncident({ ...inside, id: "c" }, index),
+    placeIncident(centroid, index),
+  ]);
   assert.equal(stats.total, 3);
-  assert.equal(
-    stats.rows.reduce((sum, row) => sum + row.count, 0),
-    3,
-  );
-  assert.equal(
-    stats.rows.reduce((sum, row) => sum + row.pct, 0),
-    100,
-  );
+  assert.equal(stats.rows.find((row) => row.id === "b")?.count, 2);
+  assert.equal(stats.rows.find((row) => row.id === "b")?.pct, sharePercent(2, 3));
   assert.equal(stats.rows.find((row) => row.id === "unassigned")?.count, 1);
   assert.equal(stats.headlineLabel, "Black Zip");
 });
@@ -116,6 +125,8 @@ test("census group shares on a real GRID ZIP sum to 100", () => {
   assert.equal(zipMajority(black), "b");
   assert.equal(zipMajority(white), "w");
   assert.equal(zipMajority(mixed), "none");
+  assert.ok(racesOverCutoff(mixed).includes("b"));
+  assert.ok(racesOverCutoff(mixed).includes("w"));
   const shares = groupShares(black);
   assert.equal(
     shares.reduce((sum, share) => sum + share.pct, 0),
@@ -124,7 +135,7 @@ test("census group shares on a real GRID ZIP sum to 100", () => {
   assert.equal(RACE_SOURCE.includes("ACS 2024 5-year"), true);
 });
 
-test("the race file classifies every in-view incident and percents sum to 100", () => {
+test("every in-view incident is counted once, and overlapping races are not forced to 100", () => {
   const dir = path.join(root, "public/zips");
   const rows = [];
   for (const name of fs.readdirSync(dir)) {
@@ -138,18 +149,24 @@ test("the race file classifies every in-view incident and percents sum to 100", 
   const crime = JSON.parse(fs.readFileSync(path.join(root, "public/crime-tn.json"), "utf8"));
   const visible = raceIncidents(crime, "ytd", { hom: true, sht: true });
   assert.ok(visible.length > 100);
-  const stats = raceStats(visible, index);
-  assert.equal(
-    stats.rows.reduce((sum, row) => sum + row.count, 0),
-    visible.length,
-  );
-  assert.equal(
-    stats.rows.reduce((sum, row) => sum + row.pct, 0),
-    100,
-  );
-  assert.ok(stats.rows.some((row) => row.id === "unassigned"));
-  assert.ok((stats.rows.find((row) => row.id === "b")?.count ?? 0) > 0);
+  const placed = placeIncidents(visible, index);
+  const stats = raceStats([...placed.values()]);
+  let withRace = 0;
+  for (const placement of placed.values()) {
+    if (placement.unassigned) continue;
+    if (placement.races.length) withRace += 1;
+  }
+  const below = stats.rows.find((row) => row.id === "below")?.count ?? 0;
+  const unassigned = stats.rows.find((row) => row.id === "unassigned")?.count ?? 0;
+  assert.equal(withRace + below + unassigned, visible.length);
+  const black = stats.rows.find((row) => row.id === "b");
+  assert.ok(black && black.count > 0);
+  assert.equal(black.pct, sharePercent(black.count, visible.length));
   assert.ok((stats.rows.find((row) => row.id === "w")?.count ?? 0) > 0);
+  const raceSum = stats.rows
+    .filter((row) => row.id !== "below" && row.id !== "unassigned")
+    .reduce((sum, row) => sum + row.count, 0);
+  assert.ok(raceSum > withRace);
 });
 
 test("killings and shootings follow GRID's window, and GVA is YTD only", () => {

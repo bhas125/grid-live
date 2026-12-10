@@ -9,21 +9,27 @@ import { geomLonLatBBox, pointInGeom } from "@/lib/geo";
 export const RACE_SOURCE = "U.S. Census ACS 2024 5-year";
 
 /**
+ * Shading still uses GRID's white → black scale. This majority helper is only
+ * that scale's label. Stats use RACE_CUTOFF instead.
  * A group is the majority only when it is over half the ZIP population.
- * Exactly 50% is not a majority. Integer compare avoids a float edge at 1/2.
  */
 export const MAJORITY_THRESHOLD = 0.5;
 
-export type MajorityId = "b" | "w" | "h" | "a" | "o" | "none";
-export type ZipBucket = MajorityId | "unassigned";
+/** A ZIP counts toward a race when that race is over 13% of its population. */
+export const RACE_CUTOFF = 0.13;
 
-export const BUCKET_LABEL: Record<ZipBucket, string> = {
+export const RACE_IDS = ["b", "w", "h", "a", "o"] as const;
+export type RaceId = (typeof RACE_IDS)[number];
+export type MajorityId = RaceId | "none";
+export type StatId = RaceId | "below" | "unassigned";
+
+export const BUCKET_LABEL: Record<StatId, string> = {
   b: "Black Zip",
   w: "White Zip",
   h: "Hispanic Zip",
   a: "Asian Zip",
   o: "Other Zip",
-  none: "No-majority ZIP",
+  below: "No race over 13%",
   unassigned: "Unassigned",
 };
 
@@ -40,12 +46,21 @@ type Piece = {
 export type ZipHit = {
   code: string;
   majority: MajorityId;
+  /** Races over 13% of this ZIP. A ZIP can be in more than one. */
+  races: RaceId[];
   t: number;
   w: number;
   b: number;
   h: number;
   a: number;
   o: number;
+};
+
+export type Placement = {
+  races: RaceId[];
+  /** Inside a ZIP, and no race is over 13%. */
+  below: boolean;
+  unassigned: boolean;
 };
 
 export type ZipIndex = {
@@ -55,7 +70,7 @@ export type ZipIndex = {
 };
 
 export type StatRow = {
-  id: ZipBucket;
+  id: StatId;
   label: string;
   count: number;
   pct: number;
@@ -74,6 +89,33 @@ const ZIP_IN_ADDRESS = /\b(3[7-8]\d{3})\b/;
 
 function overHalf(count: number, total: number) {
   return count * 2 > total;
+}
+
+/** True when count/total is over 13%. Exactly 13% does not count. */
+export function overCutoff(count: number, total: number) {
+  return total > 0 && count * 100 > total * 13;
+}
+
+export function racesOverCutoff(z: Pick<ZipRace, "t" | "w" | "b" | "h" | "a" | "o">): RaceId[] {
+  if (!z.t) return [];
+  const groups: [RaceId, number][] = [
+    ["b", z.b],
+    ["w", z.w],
+    ["h", z.h],
+    ["a", z.a],
+    ["o", z.o],
+  ];
+  const races: RaceId[] = [];
+  for (const [id, count] of groups) {
+    if (overCutoff(count, z.t)) races.push(id);
+  }
+  return races;
+}
+
+/** One-decimal share. Overlapping races are not forced to add to 100. */
+export function sharePercent(count: number, total: number) {
+  if (total <= 0) return 0;
+  return Math.round((count / total) * 1000) / 10;
 }
 
 export function zipMajority(z: Pick<ZipRace, "t" | "w" | "b" | "h" | "a" | "o">): MajorityId {
@@ -151,10 +193,12 @@ export function buildZipIndex(rows: ZipRace[]): ZipIndex {
     const code = String(row.z ?? "").trim();
     if (!/^\d{5}$/.test(code) || !row.g) continue;
     const majority = zipMajority(row);
+    const races = racesOverCutoff(row);
     if (!facts.has(code)) {
       facts.set(code, {
         code,
         majority,
+        races,
         t: row.t,
         w: row.w,
         b: row.b,
@@ -212,55 +256,71 @@ export function buildZipIndex(rows: ZipRace[]): ZipIndex {
   };
 }
 
-/**
- * ZIP an incident falls in.
- * A real coordinate inside a ZIP outline wins, so the stat matches the shading under the dot.
- * A county-centroid coordinate is not a location: use the recorded ZIP, or leave it unassigned.
- */
-export function placeIncident(c: CrimeIncident, index: ZipIndex): ZipBucket {
-  if (trustworthyPoint(c)) {
-    const hit = index.lookupZip(c.lon, c.lat);
-    if (hit) return hit.majority;
-  }
-  const code = incidentZipCode(c);
-  if (code) {
-    const facts = index.factsFor(code);
-    if (facts) return facts.majority;
-  }
-  return "unassigned";
+function placementFromHit(hit: ZipHit | null): Placement {
+  if (!hit) return { races: [], below: false, unassigned: true };
+  if (!hit.races.length) return { races: [], below: true, unassigned: false };
+  return { races: hit.races, below: false, unassigned: false };
 }
 
-const STAT_ORDER: ZipBucket[] = ["b", "w", "h", "a", "o", "none", "unassigned"];
+/**
+ * ZIP an incident falls in.
+ * A real coordinate inside a ZIP outline wins, so the dot sits on the ZIP it counts toward.
+ * A county-centroid coordinate is not a location: use the recorded ZIP, or leave it unassigned.
+ */
+export function placeIncident(c: CrimeIncident, index: ZipIndex): Placement {
+  if (trustworthyPoint(c)) {
+    const hit = index.lookupZip(c.lon, c.lat);
+    if (hit) return placementFromHit(hit);
+  }
+  const code = incidentZipCode(c);
+  if (code) return placementFromHit(index.factsFor(code));
+  return { races: [], below: false, unassigned: true };
+}
 
-export function raceStats(incidents: CrimeIncident[], index: ZipIndex): RaceStats {
-  const counts: Record<ZipBucket, number> = {
+/** One ZIP lookup per incident. Filter changes reuse this instead of walking polygons again. */
+export function placeIncidents(incidents: CrimeIncident[], index: ZipIndex) {
+  const byId = new Map<string, Placement>();
+  for (const incident of incidents) byId.set(incident.id, placeIncident(incident, index));
+  return byId;
+}
+
+export function placementLabel(placement: Placement | undefined) {
+  if (!placement || placement.unassigned) return BUCKET_LABEL.unassigned;
+  if (placement.below || !placement.races.length) return BUCKET_LABEL.below;
+  return placement.races.map((id) => BUCKET_LABEL[id]).join(", ");
+}
+
+const STAT_ORDER: StatId[] = ["b", "w", "h", "a", "o", "below", "unassigned"];
+
+export function raceStats(placements: Placement[]): RaceStats {
+  const counts: Record<StatId, number> = {
     b: 0,
     w: 0,
     h: 0,
     a: 0,
     o: 0,
-    none: 0,
+    below: 0,
     unassigned: 0,
   };
-  for (const incident of incidents) counts[placeIncident(incident, index)] += 1;
-
-  const ids = STAT_ORDER.filter((id) => {
-    if (id === "a" || id === "o") return counts[id] > 0 || index.present.has(id);
-    return true;
-  });
-  const pcts = sharePercents(ids.map((id) => counts[id]));
-  const rows: StatRow[] = ids.map((id, i) => ({
+  for (const placement of placements) {
+    if (placement.unassigned) counts.unassigned += 1;
+    else if (placement.below || !placement.races.length) counts.below += 1;
+    for (const race of placement.races) counts[race] += 1;
+  }
+  const total = placements.length;
+  const rows: StatRow[] = STAT_ORDER.map((id) => ({
     id,
     label: BUCKET_LABEL[id],
     count: counts[id],
-    pct: pcts[i] ?? 0,
+    pct: sharePercent(counts[id], total),
   }));
   let top = rows[0];
   for (const row of rows) {
-    if (row.count > (top?.count ?? -1)) top = row;
+    if (row.id === "below" || row.id === "unassigned") continue;
+    if (row.count > top.count) top = row;
   }
   return {
-    total: incidents.length,
+    total,
     rows,
     headlinePct: top?.pct ?? 0,
     headlineLabel: top?.label ?? "",
