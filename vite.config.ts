@@ -133,6 +133,8 @@ export default defineConfig(({ command }) => ({
     host: "0.0.0.0",
     port: 8080,
     strictPort: true,
+    // Dev-only. Production serves this host from the same Vercel project.
+    allowedHosts: ["race.blastpad.app", "www.race.blastpad.app"],
   },
   resolve: { tsconfigPaths: true },
   plugins: [

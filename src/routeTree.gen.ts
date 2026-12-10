@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as RaceRouteImport } from './routes/race'
 import { Route as ApiAlertsRouteImport } from './routes/api/alerts'
 import { Route as ApiCountyAboutRouteImport } from './routes/api/county-about'
 import { Route as ApiCrimeLiveRouteImport } from './routes/api/crime-live'
@@ -38,6 +39,11 @@ const IndexRoute = IndexRouteImport.update({
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RaceRoute = RaceRouteImport.update({
+  id: '/race',
+  path: '/race',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiAlertsRoute = ApiAlertsRouteImport.update({
@@ -134,6 +140,7 @@ const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
+  '/race': typeof RaceRoute
   '/api/alerts': typeof ApiAlertsRoute
   '/api/county-about': typeof ApiCountyAboutRoute
   '/api/crime-live': typeof ApiCrimeLiveRoute
@@ -156,6 +163,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
+  '/race': typeof RaceRoute
   '/api/alerts': typeof ApiAlertsRoute
   '/api/county-about': typeof ApiCountyAboutRoute
   '/api/crime-live': typeof ApiCrimeLiveRoute
@@ -179,6 +187,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
+  '/race': typeof RaceRoute
   '/api/alerts': typeof ApiAlertsRoute
   '/api/county-about': typeof ApiCountyAboutRoute
   '/api/crime-live': typeof ApiCrimeLiveRoute
@@ -203,6 +212,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/login'
+    | '/race'
     | '/api/alerts'
     | '/api/county-about'
     | '/api/crime-live'
@@ -225,6 +235,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/login'
+    | '/race'
     | '/api/alerts'
     | '/api/county-about'
     | '/api/crime-live'
@@ -247,6 +258,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/login'
+    | '/race'
     | '/api/alerts'
     | '/api/county-about'
     | '/api/crime-live'
@@ -270,6 +282,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   LoginRoute: typeof LoginRoute
+  RaceRoute: typeof RaceRoute
   ApiAlertsRoute: typeof ApiAlertsRoute
   ApiCountyAboutRoute: typeof ApiCountyAboutRoute
   ApiCrimeLiveRoute: typeof ApiCrimeLiveRoute
@@ -304,6 +317,13 @@ declare module '@tanstack/react-router' {
       path: '/login'
       fullPath: '/login'
       preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/race': {
+      id: '/race'
+      path: '/race'
+      fullPath: '/race'
+      preLoaderRoute: typeof RaceRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/alerts': {
@@ -438,6 +458,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   LoginRoute: LoginRoute,
+  RaceRoute: RaceRoute,
   ApiAlertsRoute: ApiAlertsRoute,
   ApiCountyAboutRoute: ApiCountyAboutRoute,
   ApiCrimeLiveRoute: ApiCrimeLiveRoute,
