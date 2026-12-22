@@ -22,6 +22,8 @@ const NEWS_SKIP =
 
 /** Ids Crime Finder / Dev1 permanently dropped — GHA must not re-add from RSS. */
 const NEWS_DROP_IDS = new Set([
+  "NEWS-2026-12-21-Shelby-H",
+  "NEWS-2026-12-20-Shelby-H",
   "NEWS-2026-12-19-Shelby-H",
   "NEWS-2026-12-15-Shelby-H",
   "NEWS-2026-12-14-Shelby-H",
